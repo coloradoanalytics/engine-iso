@@ -13,7 +13,6 @@ __pycache__/
 /CLAUDE.local.md
 /AGENTS.md
 /AGENTS.local.md
-/.team/
 /.mcp.json
 /.npmrc
 /.netrc
@@ -26,4 +25,3 @@ __pycache__/
 /config.local.*
 *.pem
 /releases/.*.tmp/
-
