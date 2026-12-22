@@ -1,0 +1,60 @@
+{
+  "version": "0.2.0",
+  "engine_identity": {
+    "algorithm_revision": "sha256:efb104fb36d9c8887d2ffb5b0f48bb385e307673cdd7940d82cb8bc526e60e60",
+    "atmosphere": "ISO 9613-1:1993",
+    "build_revision": "sha256:d0eaa5c5522987f590bda7826adfe1c7eded8d3cef6a4d1652843bd9dc57ddfc",
+    "divisible": true,
+    "engine": "engine-iso",
+    "kernels": "scalar",
+    "method": "ISO 9613-2:2024",
+    "protocol": 1,
+    "title": "ISO 9613-2:2024 outdoor sound propagation",
+    "version": "0.2.0",
+    "workers": 1
+  },
+  "source_files_sha256": {
+    "Cargo.toml": "dd993a403430f0d6b9cd193ec4f0f877420f1db0630932c7af5cdd70c2752e44",
+    "Cargo.lock": "6896c6338886d19056f8290112e35979c53a981f1130312f22fc0c05fe8cadcc",
+    "src/acoustics.rs": "f5002d4bc9a6abcfb3d6bf2bd3f6a82a25622ddbfd4017c10199d8e3fc90d500",
+    "src/area_raster.rs": "4dca641b224104988c9d439d90ade16b5488250a653a88d19d05438b1f91346f",
+    "src/beam.rs": "4cdfb951a9bf3db9376700c1ba3fc3cb61bacd6440a3b5c504881417c8187e23",
+    "src/capabilities.rs": "7888a24b5451547e4277ed936a9d51d1e86b4f4b0c6a32c8f096cfc6d52f4592",
+    "src/cli.rs": "494c93debfdffed96a2bbef1102988d773891e93627e9f995586699bb4c71b03",
+    "src/engine.rs": "9c4051715afbd4d73420214fd3595747a2634eb5e171bdb69c1a8f81047e9439",
+    "src/foliage.rs": "75f2550afa855e579ae41618e1742e9f8f0aed0682a6795b378e7aeb74411ece",
+    "src/geometry.rs": "7ca256292ea598ad56130b8325a94c7ef9ff254ba853436833438d4da029d468",
+    "src/integration.rs": "d3aa0ff44b68e5254c6f3facd6dfef61a8a288ec378383119ab41b7ba814bc6e",
+    "src/joint_contact.rs": "2aa71d013e712cb259b49230d80f6c4209455ae005d57b6c3b1486f10032de95",
+    "src/kernels.rs": "5a89ead9b2febda54b436ab7b7f4dbc1c03a6824a681cd42ecff0016c45f6369",
+    "src/lateral.rs": "2410153367c43c62e38b8a19525510182b59e81178d479bfcd72c0239cfdd060",
+    "src/legacy_contacts.rs": "e68af0a95d2e107b887caebd273b2cc8a48df758bef9464903ddb0fdcc9aebc6",
+    "src/lib.rs": "77ffbaba1fde590eafa6ae35c3801f620140bdd9b96245ee305d5fa49428dd3a",
+    "src/main.rs": "809e718981b49c176951fc375ab1a18686cc9b1b8cef0102a5f427dcebbc37b6",
+    "src/path.rs": "950e5ddee15775d98bf820a28cde11eed224cd9fbadc64e5a0339381c075cca2",
+    "src/request.rs": "aa20bcabc237cc733f56ebb86a1429bc18c68e3efb51561c4f2692438971b066",
+    "src/scene.rs": "cac338d05ae3cb9414f2afe7ab687b757ee85f6fbfc5aaffd99a02f2e3615b58",
+    "src/solver.rs": "470df380c0048c33887a14ca4db639b5a68e06a608166373fbc2aac50b71992f",
+    "src/spatial.rs": "b0d08c4cf7de3b98d8a0fca93e80b2030009b9671dfa2e9642da9be9f30262fd",
+    "src/types.rs": "346d223858ca815f820ee2c19b4826c241ade6998ea0f2a2059930c04ed30228",
+    "src/validation.rs": "40cd6f3e8cf06ef2c43692649818f97e286f218eb5ab4c8319cbcddb77407b84"
+  },
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.1\nLLVM version: 23.1.1",
+  "linux_glibc_required": "2.35",
+  "artifacts": {
+    "engine-iso-0.2.0-linux-x86_64.tar.gz": {
+      "target": "x86_64-unknown-linux-gnu",
+      "executable": "engine-iso-0.2.0-linux-x86_64/engine-iso-0.2.0",
+      "sha256": "a46ff2c0daec3677ea53ba1bcf84d9ad81ea30845164785512d1e448955213f8",
+      "binary_sha256": "8e9d9a802349c98561855f1564b34639cebf036ec212bbc1b2cdcaaecd97f697",
+      "bytes": 1895893
+    },
+    "engine-iso-0.2.0-windows-x86_64.zip": {
+      "target": "x86_64-pc-windows-gnu",
+      "executable": "engine-iso-0.2.0-windows-x86_64/engine-iso-0.2.0.exe",
+      "sha256": "de60f2d81387da6f44eaba296da4b50724443dd659ed5cb841906fc51de22703",
+      "binary_sha256": "b13ee5a4d14fd4841494c4afd0e0e1d746d417a896735c0064e39bfe710caff1",
+      "bytes": 1882456
+    }
+  }
+}

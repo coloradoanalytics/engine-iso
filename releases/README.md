@@ -3,7 +3,16 @@
 Download the current release for your computer. Each release folder has an
 installation guide, `SHA256SUMS` and `BUILD-INFO.json`.
 
-## 0.1.5 (current)
+## 0.2.0 (current)
+
+| Computer | Download | SHA-256 |
+| --- | --- | --- |
+| Linux x86-64 | [engine-iso-0.2.0-linux-x86_64.tar.gz](https://github.com/coloradoanalytics/engine-iso/raw/refs/heads/main/releases/0.2.0/engine-iso-0.2.0-linux-x86_64.tar.gz) | `a46ff2c0daec3677ea53ba1bcf84d9ad81ea30845164785512d1e448955213f8` |
+| Windows x86-64 | [engine-iso-0.2.0-windows-x86_64.zip](https://github.com/coloradoanalytics/engine-iso/raw/refs/heads/main/releases/0.2.0/engine-iso-0.2.0-windows-x86_64.zip) | `de60f2d81387da6f44eaba296da4b50724443dd659ed5cb841906fc51de22703` |
+
+[Installation guide](0.2.0/README.md) · [SHA256SUMS](0.2.0/SHA256SUMS) · [BUILD-INFO.json](0.2.0/BUILD-INFO.json)
+
+## 0.1.5
 
 | Computer | Download | SHA-256 |
 | --- | --- | --- |
