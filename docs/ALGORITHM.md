@@ -2,7 +2,7 @@
 
 This document describes how engine-iso calculates outdoor sound levels. It
 follows **ISO 9613-2:2024** (propagation) with **ISO 9613-1:1993** (atmospheric
-absorption), and covers incoherent point, line and area sources, point and
+absorption), and covers incoherent point, line, area and path sources, point and
 gridded receivers, terrain, ground regions, buildings, barriers and finite
 planar reflectors. [API.md](API.md) defines the request and result format and
 the numerical defaults.
@@ -645,6 +645,41 @@ complete, its cutoff is applied and its energy committed once. Subdivision
 replaces a parent's work rather than adding to it. Cutoffs apply to complete
 physical sources and families, never to cells or samples.
 
+## Path sources
+
+A path source is a point source moved along a polyline (engine interpretation;
+ISO 9613-2 defines no such source). It carries its full power W at every
+position; power is neither divided among positions nor spread along the line.
+The positions are the start, every whole multiple of the spacing measured along
+the path's 3D length, every vertex and the end. A spacing step within 1e-6 m
+of a vertex along the path uses that vertex. Only the resulting positions
+count toward the request limit. Between vertices the path is
+straight in 3D, as a line source is, and the whole line must satisfy a line
+source's terrain and obstacle rules, not only its positions.
+
+Each position is a complete, ordinary point source with its own families,
+routes, ground, screening and meteorological correction. At each receiver,
+every position's band energies are summed over all its families, and
+
+```text
+j* = the position with the largest sum_b(E_j[b] * 10^(A_weighting[b]/10))
+E_path[b] = E_j*[b]          for every band b
+```
+
+Every band comes from the one position j*; band maxima from different positions
+are never combined. Equal levels take the earliest position. Each receiver,
+including each area-grid point, chooses its own. E_path then adds to the other
+sources like any source's energy. Several paths add their own maxima, whether or
+not those could occur at the same time. The maximum is resolved only to the
+position spacing: a louder place between two positions is not found.
+
+The choice is made on calculated energy. Where a cutoff or an incomplete contact
+search leaves a position j a bound O_j such that its A-weighted E_j + O_j exceeds
+the level of j*, the path's omitted energy in each band is raised to cover
+E_j + O_j. A failed pathway at any position marks the path's contribution
+incomplete, because that position might have governed. Under a pruning strategy
+a path is neither ranked nor pruned.
+
 ## Pruning and omission accounting
 
 Pruning is a speed control, not part of ISO 9613-2. It skips work on paths
@@ -788,7 +823,7 @@ a candidate stops only when no band remains. Adaptive decisions and ties are
 deterministic. Cancellation is checked throughout; there is no
 operation-count ceiling, and failed, cancelled or incomplete work never
 exposes a completed result. Progress counts one point for preparation and
-1, 2 or 3 points per original point, line or area source (API.md).
+1 point per original point source, 2 per line and 3 per area or path (API.md).
 
 ## Results
 
@@ -825,6 +860,7 @@ interpretations:
 - The total-contribution cap on the unscreened reference.
 - Long-term meteorology: weighted source centres and image distances.
 - Extended-source cell classification and bounds.
+- Path sources: one governing position per receiver, by A-weighted level.
 - The general ground method and long-term correction evaluated on irregular
   terrain.
 

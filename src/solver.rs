@@ -165,6 +165,8 @@ struct SourceTotal {
     energy: [Exact; 8],
     omitted: [Exact; 8],
     incomplete: bool,
+    /// A path source's governing position.
+    position: Option<usize>,
 }
 /// Constant added to 10 log10(source count) to give the pruning margin. The
 /// margin scales with the number of sources because skipped contributions
@@ -542,7 +544,9 @@ impl Ranked {
 /// Live state of a pruning strategy. Contributions only add energy, so each
 /// receiver's level, and with it its threshold, rises as items complete; an
 /// item started earlier uses lower, more conservative thresholds. No
-/// threshold applies until every direct item has completed.
+/// threshold applies until every direct item has completed. A path source's
+/// item covers every reflection order and is not waited for: its energy, too,
+/// only raises thresholds.
 struct Live {
     direct_pending: usize,
     /// Per reflection order: sources started without any threshold, and the
@@ -578,6 +582,8 @@ struct Contribution {
     warnings: Vec<Value>,
     /// A pathway failed without an energy bound; levels may be understated.
     incomplete: bool,
+    /// The position of a path source this transfer comes from.
+    position: Option<usize>,
     /// A stub's zone integrations; pairs and items carry them separately.
     #[serde(skip)]
     integration: crate::integration::Summary,
@@ -895,6 +901,109 @@ fn merge_pairs(mut into: Pairs, from: Pairs) -> Pairs {
     into
 }
 
+/// A position's bound on what it could deliver at a receiver, kept while
+/// that bound could still exceed the governing position's level.
+struct Rival {
+    position: usize,
+    weighted: f64,
+    upper: Bands,
+    contact_message: Option<String>,
+}
+/// The loudest position of a path source at one receiver, found from the
+/// positions in any order.
+#[derive(Default)]
+struct Loudest {
+    best: Option<(f64, Contribution)>,
+    /// Positions with omitted or unresolved energy that might be louder.
+    rivals: Vec<Rival>,
+    /// Failed pathways at any position: each might have governed.
+    failures: Vec<(usize, Vec<Value>)>,
+}
+impl Loudest {
+    fn add(&mut self, position: usize, mut c: Contribution) -> Result<(), Diagnostic> {
+        c.position = Some(position);
+        let weighted = acoustics::a_weighted_energy(c.energy)?;
+        if c.incomplete {
+            let mut failed = std::mem::take(&mut c.warnings);
+            for warning in &mut failed {
+                warning["path_position"] = json!(position);
+            }
+            self.failures.push((position, failed));
+        }
+        let missing: Bands = std::array::from_fn(|b| c.omitted[b] + c.contact_unresolved[b]);
+        if missing.iter().any(|e| *e > 0.) {
+            let upper: Bands = std::array::from_fn(|b| c.energy[b] + missing[b]);
+            self.rivals.push(Rival {
+                position,
+                weighted: acoustics::a_weighted_energy(upper)?,
+                upper,
+                contact_message: c.contact_message.clone(),
+            });
+        }
+        self.offer(weighted, c);
+        Ok(())
+    }
+    /// Highest A-weighted energy; ties go to the earliest position.
+    fn offer(&mut self, weighted: f64, c: Contribution) {
+        let louder = self.best.as_ref().is_none_or(|(best, held)| {
+            weighted
+                .total_cmp(best)
+                .then_with(|| held.position.cmp(&c.position))
+                .is_gt()
+        });
+        if louder {
+            self.best = Some((weighted, c));
+            self.rivals.retain(|r| r.weighted > weighted);
+        }
+    }
+    fn merge(&mut self, other: Loudest) {
+        self.rivals.extend(other.rivals);
+        self.failures.extend(other.failures);
+        if let Some((weighted, c)) = other.best {
+            self.offer(weighted, c);
+        }
+        if let Some((best, _)) = &self.best {
+            self.rivals.retain(|r| r.weighted > *best);
+        }
+    }
+    /// The governing position's transfer. What a rival could add over it is
+    /// reported as omitted energy, or as unresolved contact energy when the
+    /// rival has any, so the reported upper level covers every position.
+    fn finish(mut self) -> Option<Contribution> {
+        let (best, mut c) = self.best?;
+        self.rivals
+            .retain(|r| r.weighted > best && Some(r.position) != c.position);
+        self.rivals.sort_by_key(|r| r.position);
+        let (omitted, contact) = (c.omitted, c.contact_unresolved);
+        for rival in self.rivals {
+            let unresolved = rival.contact_message.is_some();
+            for b in 0..8 {
+                let excess = rival.upper[b] - c.energy[b];
+                if unresolved {
+                    c.contact_unresolved[b] = c.contact_unresolved[b].max(excess - omitted[b]);
+                } else {
+                    c.omitted[b] = c.omitted[b].max(excess - contact[b]);
+                }
+            }
+            if c.contact_message.is_none() {
+                c.contact_message = rival.contact_message;
+            }
+        }
+        self.failures.sort_by_key(|(position, _)| *position);
+        for (_, warnings) in self.failures {
+            c.incomplete = true;
+            c.warnings.extend(warnings);
+        }
+        if best <= 0. {
+            c.position = None;
+            // A zero-energy tie has no governing position. The first
+            // position's family bounds cannot describe the whole path.
+            c.ledgers.clear();
+        }
+        Some(c)
+    }
+}
+
 /// The execution of one work item. The reflection tree is walked depth
 /// first; each node's children are a parallel iterator that Rayon splits
 /// only while workers are idle, so granularity adapts to the load. Every
@@ -1096,6 +1205,14 @@ fn trace_item(
 ) -> Result<(Vec<(usize, Contribution)>, crate::integration::Summary), Diagnostic> {
     check_cancel(work.cancel)?;
     cutoffs.check(stage, block.range.len())?;
+    if !source.positions.is_empty() {
+        return Ok((
+            trace_path(
+                scene, index, block, first, source, stage, cutoffs, work, paths,
+            )?,
+            Default::default(),
+        ));
+    }
     let weights = strategy_weights(scene);
     let run = ItemRun {
         scene,
@@ -1123,6 +1240,105 @@ fn trace_item(
         .map(|(ri, pair)| (ri, pair.finish(scene, source, ri, &mut integration)))
         .collect();
     Ok((contributions, integration))
+}
+
+// A fully pruned path can retain one Rival per position and receiver
+// until the final reduction. Keep that working set bounded per batch.
+const MAX_PATH_PAIRS_PER_BATCH: usize = 65_536;
+
+/// Evaluate a path source's item. The governing position is chosen on levels
+/// complete over every reflection order, so one item covers all of them: the
+/// only stage without a strategy, or a strategy's second direct stage, where
+/// nothing of a path is ranked or pruned. A path's reflection items are empty.
+#[allow(clippy::too_many_arguments)]
+fn trace_path(
+    scene: &Scene,
+    index: &SearchIndex,
+    block: &ReceiverBlock,
+    first: bool,
+    source: &Source,
+    stage: Stage,
+    cutoffs: &ItemCutoffs,
+    work: &Work,
+    paths: &PathCounter,
+) -> Result<Vec<(usize, Contribution)>, Diagnostic> {
+    let cutoffs = match stage {
+        Stage::All => cutoffs.clone(),
+        Stage::Rest => ItemCutoffs::default(),
+        Stage::Lead | Stage::Order(_) => return Ok(vec![]),
+    };
+    // Each receiver still sees all positions. Keep farm item identities and
+    // count the repeated reflection tree only once, as for ordinary blocks.
+    let batch_size = (MAX_PATH_PAIRS_PER_BATCH / source.positions.len()).max(1);
+    if block.range.len() <= batch_size {
+        return trace_path_batch(scene, index, block, first, source, &cutoffs, work, paths);
+    }
+    let mut result = Vec::with_capacity(block.range.len());
+    for start in block.range.clone().step_by(batch_size) {
+        let end = (start + batch_size).min(block.range.end);
+        let batch = ReceiverBlock::new(scene, start..end);
+        result.extend(trace_path_batch(
+            scene,
+            index,
+            &batch,
+            first && start == block.range.start,
+            source,
+            &cutoffs,
+            work,
+            paths,
+        )?);
+    }
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_path_batch(
+    scene: &Scene,
+    index: &SearchIndex,
+    block: &ReceiverBlock,
+    first: bool,
+    source: &Source,
+    cutoffs: &ItemCutoffs,
+    work: &Work,
+    paths: &PathCounter,
+) -> Result<Vec<(usize, Contribution)>, Diagnostic> {
+    let loudest = source
+        .positions
+        .par_iter()
+        .enumerate()
+        .try_fold(
+            HashMap::<usize, Loudest>::new,
+            |mut loudest, (position, at)| {
+                let (contributions, _) = trace_item(
+                    scene,
+                    index,
+                    block,
+                    first,
+                    &at.source,
+                    Stage::All,
+                    None,
+                    cutoffs,
+                    work,
+                    paths,
+                )?;
+                for (ri, c) in contributions {
+                    loudest.entry(ri).or_default().add(position, c)?;
+                }
+                Ok(loudest)
+            },
+        )
+        .try_reduce(HashMap::new, |mut into, from| {
+            for (ri, theirs) in from {
+                into.entry(ri).or_default().merge(theirs);
+            }
+            Ok(into)
+        })?;
+    let mut contributions: Vec<(usize, Contribution)> = loudest
+        .into_iter()
+        .filter_map(|(ri, loudest)| loudest.finish().map(|c| (ri, c)))
+        .collect();
+    contributions.sort_unstable_by_key(|(ri, _)| *ri);
+    Ok(contributions)
 }
 
 /// Runs `task(i)` for every `i` in `0..count` on the current pool, in index
@@ -1226,6 +1442,7 @@ impl Totals {
                     total.omitted[b].add(c.contact_unresolved[b]);
                 }
                 total.incomplete |= c.incomplete;
+                total.position = total.position.or(c.position);
             }
             for (list, values) in [
                 (&mut self.warnings[ri], c.warnings),
@@ -1472,7 +1689,10 @@ impl<'a> Merge<'a> {
             )),
             live: Mutex::new(Live {
                 direct_pending: plan.stages.iter().filter(|s| s.direct()).count()
-                    * plan.per_stage(),
+                    * (0..scene.sources.len())
+                        .filter(|si| scene.sources[*si].positions.is_empty())
+                        .map(|si| plan.blocks(si).len())
+                        .sum::<usize>(),
                 used: vec![(0, f64::INFINITY, f64::NEG_INFINITY); scene.settings.order + 1],
             }),
             ranked: Mutex::new(match &plan.ranking {
@@ -1510,6 +1730,11 @@ impl<'a> Merge<'a> {
                     direct: Some(self.direct(item, plan.stages[stage], si, bi == 0, range)),
                     ..ItemCutoffs::default()
                 };
+            }
+            // Path positions cover every order in Rest. These empty
+            // reflection items apply no thresholds and have no statistics.
+            Stage::Order(_) if !scene.sources[si].positions.is_empty() => {
+                return ItemCutoffs::default();
             }
             Stage::Order(order) => order,
         };
@@ -1581,6 +1806,10 @@ impl<'a> Merge<'a> {
             let mut ranked = self.ranked.lock().unwrap_or_else(|e| e.into_inner());
             ranked.tallies[item].pairs[0] = actions.iter().filter(|a| **a == EVALUATE).count();
             return actions;
+        }
+        // A path source is neither ranked nor counted among the ranked pairs.
+        if !scene.sources[si].positions.is_empty() {
+            return vec![EVALUATE; range.len()];
         }
         // Receivers ready to rank, with their floor if already found, or
         // the leaders' energy to find it from.
@@ -1671,7 +1900,7 @@ impl<'a> Merge<'a> {
             let mut totals = self.totals.lock().unwrap_or_else(|e| e.into_inner());
             totals.merge(stage * plan.sources() + si, si, contributions)?;
             totals.integration.merge(integration);
-            if plan.stages[stage].direct() {
+            if plan.stages[stage].direct() && plan.scene.sources[si].positions.is_empty() {
                 self.live
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1823,6 +2052,11 @@ impl<'a> Merge<'a> {
                             out["complete"] = json!(false);
                         }
                         out["source_id"] = json!(source.id);
+                        if let Some(index) = t.position {
+                            let at = &source.positions[index];
+                            out["path_position"] = json!({"index":index,
+                                "distance_m":at.distance,"position":at.point()});
+                        }
                         Ok(out)
                     })
                     .collect();
@@ -2300,6 +2534,68 @@ mod work_plan_tests {
             }
         }
         assert!(covered.iter().all(|c| *c == 1));
+    }
+
+    #[test]
+    fn fully_pruned_path_batches_match_separate_receiver_blocks() {
+        let receivers: Vec<_> = (0..257)
+            .map(|i| json!({"id":format!("r{i}"),"position":[i,10,2]}))
+            .collect();
+        let request = json!({
+            "sources":[{"id":"route","kind":"path","spacing_m":1,
+                "vertices":[[0,0,1],[255,0,1]],"spectrum":vec![90; 8]}],
+            "receivers": receivers,
+            "settings":{"max_reflect_order":0,"minimum_contribution_db":150}
+        });
+        assert!(256 * receivers.len() > super::MAX_PATH_PAIRS_PER_BATCH);
+        let batched = run(&request, 2, 1);
+        assert_eq!(
+            batched["receivers"].as_array().unwrap().len(),
+            receivers.len()
+        );
+        assert!(
+            batched["receivers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "cutoff_limited")
+        );
+        assert_eq!(batched, run(&request, 2, 3));
+    }
+
+    /// A path's governing position is chosen inside one item, so neither the
+    /// division of its receivers nor isolated, reordered items change it.
+    #[test]
+    fn path_results_do_not_depend_on_work_division() {
+        use super::{ItemOutput, Merge, Plan};
+        let mut request = request();
+        request["sources"][1] = json!({"id":"path","kind":"path","spacing_m":6,
+            "vertices":[[-20,30,1],[-5,31,1],[-5,40,1]],"spectrum":[90,92,94,96,98,96,94,92]});
+        request["sources"].as_array_mut().unwrap().truncate(2);
+        // Pruned position bounds and the choice among them, too.
+        request["settings"]["minimum_contribution_db"] = json!(30);
+        let one = run(&request, 4, 1);
+        assert!(
+            one["receivers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["sources"][1].get("path_position").is_some())
+        );
+        assert_eq!(run(&request, 1, 7)["receivers"], one["receivers"]);
+        let cancel = AtomicBool::new(false);
+        let plan = Plan::prepare(request, &cancel).unwrap();
+        let merge = Merge::new(&plan, &|_, _| {}, &|_, _| {});
+        for item in (0..plan.items()).rev() {
+            let output = plan.run_item(item, &merge.cutoffs(item), &cancel).unwrap();
+            let wire = serde_json::to_vec(&output).unwrap();
+            let output: ItemOutput = serde_json::from_slice(&wire).unwrap();
+            merge.add_output(item, output).unwrap();
+        }
+        assert_eq!(
+            merge.finish(&cancel).unwrap()["receivers"],
+            one["receivers"]
+        );
     }
 
     /// Items run in isolation as a node runs them, carried as JSON and merged

@@ -527,14 +527,24 @@ fn source(v: &Value, p: &str, c: &mut Context, ids: &mut HashSet<String>) -> Res
             "host_building_id",
             "host_face_id",
             "attachment",
+            "spacing_m",
         ],
     )?;
     unique(o, p, ids)?;
     let kind = choice(
         required(o, "kind", p)?,
         &path(p, "kind"),
-        &["point", "line", "area"],
+        &["point", "line", "area", "path"],
     )?;
+    if kind == "path" {
+        return path_source(o, p, c);
+    }
+    if o.contains_key("spacing_m") {
+        return Err(invalid(
+            &path(p, "spacing_m"),
+            "Only path sources have a position spacing.",
+        ));
+    }
     if let Some(v) = o.get("spectrum") {
         spectrum(v, &path(p, "spectrum"))?;
     }
@@ -638,6 +648,39 @@ fn source(v: &Value, p: &str, c: &mut Context, ids: &mut HashSet<String>) -> Res
     }
     Ok(())
 }
+/// A point source moved along a polyline: line geometry, the point source's
+/// total power and the spacing of its positions.
+fn path_source(o: &Object, p: &str, c: &mut Context) -> Result {
+    const ALLOWED: [&str; 7] = [
+        "id",
+        "kind",
+        "spectrum",
+        "power_basis",
+        "vertices",
+        "geometry",
+        "spacing_m",
+    ];
+    for k in o.keys() {
+        if !ALLOWED.contains(&k.as_str()) {
+            return Err(invalid(
+                &path(p, k),
+                "Path sources take only vertices or geometry, spacing_m, spectrum and power_basis.",
+            ));
+        }
+    }
+    spectrum(required(o, "spectrum", p)?, &path(p, "spectrum"))?;
+    if let Some(v) = o.get("power_basis") {
+        power_basis(v, &path(p, "power_basis"), "path")?;
+    }
+    range(
+        required(o, "spacing_m", p)?,
+        &path(p, "spacing_m"),
+        0.,
+        1e9,
+        true,
+    )?;
+    extended_geometry(o, p, "line", c)
+}
 fn attachment_host(o: &Object, p: &str) -> Result {
     for k in ["host_building_id", "host_face_id"] {
         id(required(o, k, p)?, &path(p, k))?;
@@ -649,7 +692,7 @@ fn power_basis(v: &Value, p: &str, kind: &str) -> Result {
         v,
         p,
         match kind {
-            "point" => &["total_power"][..],
+            "point" | "path" => &["total_power"][..],
             "line" => &["total_power", "power_per_m"][..],
             _ => &["total_power", "power_per_m2"][..],
         },
@@ -1187,6 +1230,14 @@ fn source_power_transfers(o: &Object) -> Result {
         ));
     }
     for (i, source) in o["sources"].as_array().unwrap().iter().enumerate() {
+        // The governing position depends on the spectrum, so a path has no
+        // power-independent transfer.
+        if source["kind"] == "path" {
+            return Err(unsupported(
+                &format!("sources[{i}].kind"),
+                "Source-power transfers do not support path sources.",
+            ));
+        }
         if source.get("zones").is_some() {
             return Err(unsupported(
                 &format!("sources[{i}].zones"),
@@ -1492,7 +1543,7 @@ pub fn task_points(v: &Value) -> f64 {
         .map(|a| {
             a.iter()
                 .map(|s| match s["kind"].as_str() {
-                    Some("area") => 3.,
+                    Some("area" | "path") => 3.,
                     Some("line") => 2.,
                     _ => 1.,
                 })

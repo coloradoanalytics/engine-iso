@@ -572,6 +572,24 @@ pub struct Source {
     pub height: Option<f64>,
     pub height_basis: String,
     pub weight: usize,
+    /// A path source's positions in travel order, each an ordinary point
+    /// source; empty for every other kind. A path has no zones of its own.
+    pub positions: Vec<PathPosition>,
+}
+/// Path positions accepted over all path sources of a request.
+pub const MAX_PATH_POSITIONS: usize = 10_000;
+/// Positions this close along a path to a vertex are the vertex.
+const PATH_VERTEX_M: f64 = 1e-6;
+#[derive(Clone, Debug)]
+pub struct PathPosition {
+    /// 3D distance along the path from its first vertex.
+    pub distance: f64,
+    pub source: Source,
+}
+impl PathPosition {
+    pub fn point(&self) -> Point {
+        self.source.zones[0].cells[0].centroid()
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Receiver {
@@ -950,7 +968,11 @@ impl Scene {
             scene.area_summaries.push(json!({"area_receiver_id":id,"receiver_count":count,"height_m":height,"spacing_m":spacing,
                 "grid":{"origin":[xmin,ymin],"columns":cols as usize,"rows":rows as usize}}));
         }
-        for s in &scene.sources {
+        for s in scene
+            .sources
+            .iter()
+            .flat_map(|s| std::iter::once(s).chain(s.positions.iter().map(|p| &p.source)))
+        {
             check_cancel(cancel)?;
             for z in &s.zones {
                 for c in &z.cells {
@@ -1532,8 +1554,85 @@ impl Scene {
                 .collect()
         }
     }
+    /// The positions of a path: every multiple of the spacing along its 3D
+    /// length, every vertex and both ends. The whole line is held to a line
+    /// source's terrain and obstacle rules, so a path cannot pass through a
+    /// building between two positions.
+    fn prepare_path(&mut self, s: &Value, cancel: &AtomicBool) -> Result<(), Diagnostic> {
+        let cells = self.cells(s, s, "line")?;
+        for c in &cells {
+            for p in cell_terrain_observations(c, &self.terrain, cancel)? {
+                self.validate_position(p)?
+            }
+            self.validate_cell_obstacles(c, cancel)?;
+        }
+        let spacing = number(s, "spacing_m", 10.);
+        let used: usize = self.sources.iter().map(|s| s.positions.len()).sum();
+        let limit = || {
+            Diagnostic::unsupported(format!(
+                "Path sources are limited to {MAX_PATH_POSITIONS} positions in total; increase the spacing"
+            ))
+        };
+        // Reserve each vertex once. Only steps strictly inside a segment
+        // and outside both vertex tolerances consume additional positions.
+        let mut remaining = MAX_PATH_POSITIONS
+            .checked_sub(used + cells.len() + 1)
+            .ok_or_else(limit)?;
+        let mut places = vec![(0., cells[0].vertices()[0])];
+        let mut start = 0.;
+        for cell in &cells {
+            let ends = cell.vertices();
+            let length = cell.measure();
+            let end = start + length;
+            let low = start + PATH_VERTEX_M;
+            let high = end - PATH_VERTEX_M;
+            if low < high {
+                // Jump over steps that coincide with the previous vertex,
+                // even for spacings much smaller than the tolerance.
+                let mut step = (low / spacing).floor();
+                if step + 1. == step {
+                    return Err(limit());
+                }
+                if step * spacing <= low {
+                    step += 1.;
+                }
+                while step * spacing < high {
+                    remaining = remaining.checked_sub(1).ok_or_else(limit)?;
+                    let at = step * spacing;
+                    places.push((at, lerp(ends[0], ends[1], (at - start) / length)));
+                    step += 1.;
+                }
+            }
+            places.push((end, ends[1]));
+            start = end;
+        }
+        let mut positions = Vec::with_capacity(places.len());
+        for (distance, p) in places {
+            let point = json!({"id":s["id"],"kind":"point","position":p,"spectrum":s["spectrum"]});
+            self.prepare_source(&point, cancel).map_err(|mut error| {
+                error.message = format!("path position at {distance} m: {}", error.message);
+                error
+            })?;
+            let source = self.sources.pop().expect("the position was just prepared");
+            positions.push(PathPosition { distance, source });
+        }
+        self.sources.push(Source {
+            id: string(s, "id", "").into(),
+            kind: "path".into(),
+            zones: vec![],
+            centre: positions[0].source.centre,
+            height: None,
+            height_basis: "per_position".into(),
+            weight: 3,
+            positions,
+        });
+        Ok(())
+    }
     fn prepare_source(&mut self, s: &Value, cancel: &AtomicBool) -> Result<(), Diagnostic> {
         let kind = string(s, "kind", "");
+        if kind == "path" {
+            return self.prepare_path(s, cancel);
+        }
         let raw_zones = if s.get("zones").is_some() {
             array(s, "zones")
         } else {
@@ -1739,6 +1838,7 @@ impl Scene {
                 "area" => 3,
                 _ => 1,
             },
+            positions: vec![],
         });
         Ok(())
     }
@@ -1770,7 +1870,7 @@ impl Scene {
         }
     }
     pub fn prepared_json(&self) -> Value {
-        json!({"terrain":self.terrain.prepared_json(),"sources":self.sources.iter().map(|s|json!({"source_id":s.id,"kind":s.kind,"zones":s.zones.iter().map(|z|{let mut v=json!({"zone_id":z.id,"measure":z.measure,"measure_unit":if s.kind=="area"{"m2"}else if s.kind=="line"{"m"}else{"point"},"normalized_total_octave_power":z.power,"host_face":z.host.map(|i|self.faces[i].key())});match z.cells[0]{Cell::Point(p)=>v["position"]=json!(p),Cell::Line(_)=>{let mut pts=vec![z.cells[0].vertices()[0]];for c in &z.cells{pts.push(c.vertices()[1])}v["vertices"]=json!(pts)},Cell::Triangle(_)=>v["triangles"]=json!(z.cells.iter().map(Cell::vertices).collect::<Vec<_>>())};v}).collect::<Vec<_>>()})).collect::<Vec<_>>(),"source_descriptors":self.sources.iter().map(|s|json!({"source_id":s.id,"centre":s.centre,"height_m":s.height,"height_basis":s.height_basis,"centroid_weighting":"linear A-weighted emitted zone power; uniform measure within zones"})).collect::<Vec<_>>(),"buildings":self.buildings.iter().map(|b|json!({"id":b.id,"footprint":b.base,"roof":b.roof,"roof_triangles":b.roof_triangles,"faces":b.faces.iter().map(|i|self.faces[*i].json()).collect::<Vec<_>>()})).collect::<Vec<_>>(),"barriers":self.faces.iter().filter(|f|f.anchored&&!f.solid).map(Face::json).collect::<Vec<_>>(),"reflectors":self.faces.iter().filter(|f|!f.anchored&&!f.solid).map(Face::json).collect::<Vec<_>>(),"misc_regions":self.foliage.iter().map(|f|json!({"id":f.id,"kind":"foliage","boundary":f.polygon,"canopy_height_m":f.height,"method_profile":"iso9613_2024_foliage_simplified_acalc_v1"})).collect::<Vec<_>>()})
+        json!({"terrain":self.terrain.prepared_json(),"sources":self.sources.iter().map(|s|if s.kind=="path"{json!({"source_id":s.id,"kind":s.kind,"positions":s.positions.iter().map(|p|json!({"distance_m":p.distance,"position":p.point(),"height_m":p.source.height})).collect::<Vec<_>>(),"normalized_total_octave_power":s.positions[0].source.zones[0].power})}else{json!({"source_id":s.id,"kind":s.kind,"zones":s.zones.iter().map(|z|{let mut v=json!({"zone_id":z.id,"measure":z.measure,"measure_unit":if s.kind=="area"{"m2"}else if s.kind=="line"{"m"}else{"point"},"normalized_total_octave_power":z.power,"host_face":z.host.map(|i|self.faces[i].key())});match z.cells[0]{Cell::Point(p)=>v["position"]=json!(p),Cell::Line(_)=>{let mut pts=vec![z.cells[0].vertices()[0]];for c in &z.cells{pts.push(c.vertices()[1])}v["vertices"]=json!(pts)},Cell::Triangle(_)=>v["triangles"]=json!(z.cells.iter().map(Cell::vertices).collect::<Vec<_>>())};v}).collect::<Vec<_>>()})}).collect::<Vec<_>>(),"source_descriptors":self.sources.iter().filter(|s|s.kind!="path").map(|s|json!({"source_id":s.id,"centre":s.centre,"height_m":s.height,"height_basis":s.height_basis,"centroid_weighting":"linear A-weighted emitted zone power; uniform measure within zones"})).collect::<Vec<_>>(),"buildings":self.buildings.iter().map(|b|json!({"id":b.id,"footprint":b.base,"roof":b.roof,"roof_triangles":b.roof_triangles,"faces":b.faces.iter().map(|i|self.faces[*i].json()).collect::<Vec<_>>()})).collect::<Vec<_>>(),"barriers":self.faces.iter().filter(|f|f.anchored&&!f.solid).map(Face::json).collect::<Vec<_>>(),"reflectors":self.faces.iter().filter(|f|!f.anchored&&!f.solid).map(Face::json).collect::<Vec<_>>(),"misc_regions":self.foliage.iter().map(|f|json!({"id":f.id,"kind":"foliage","boundary":f.polygon,"canopy_height_m":f.height,"method_profile":"iso9613_2024_foliage_simplified_acalc_v1"})).collect::<Vec<_>>()})
     }
 }
 pub fn polygon_area(p: &[Point]) -> f64 {

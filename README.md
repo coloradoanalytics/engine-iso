@@ -160,6 +160,9 @@ unverified.
 - Point, line and triangle-mesh area sources retain their original identities.
   Explicit zones conserve actual length/area and supplied power. Numeric 0 dB
   is real power; a null octave means silence.
+- A path source is a point source evaluated at positions along a line. Each
+  receiver takes only the position with the highest A-weighted level (an engine
+  interpretation).
 - Terrain uses a deterministic constrained triangulation with staged inference.
   Ground references, acoustic elevation and source height remain distinct.
   Receiver areas are row-major point grids and exclude included building footprints.
